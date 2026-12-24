@@ -1,14 +1,11 @@
 name: Handle version bump
 
 on:
-  push:
-    paths:
-      - "custom_components/*/manifest.json"
   workflow_dispatch:
     inputs:
       dry-run:
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -16,6 +13,5 @@ permissions:
 jobs:
   call-auto-release:
     uses: alryaz/various-common-code/.github/workflows/auto-release-upload.yml@main
-    secrets: inherit
     with:
       dry-run: ${{ inputs.dry-run }}

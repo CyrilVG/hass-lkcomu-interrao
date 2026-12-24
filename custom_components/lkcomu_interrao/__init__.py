@@ -33,8 +33,9 @@ from custom_components.lkcomu_interrao._util import (
     _find_existing_entry,
     _make_log_prefix,
     async_get_icons_for_providers,
-    import_api_cls,
+    async_import_api_cls,
     mask_username,
+    forget_api,
 )
 from custom_components.lkcomu_interrao.const import (
     API_TYPE_DEFAULT,
@@ -257,10 +258,10 @@ async def async_setup_entry(
         )
     )
 
-    from inter_rao_energosbyt.exceptions import EnergosbytException
+    from inter_rao_energosbyt.exceptions import EnergosbytException, TfaRequired
 
     try:
-        api_cls = import_api_cls(type_)
+        api_cls = await async_import_api_cls(hass, type_)
     except (ImportError, AttributeError):
         _LOGGER.error(
             log_prefix
@@ -283,16 +284,22 @@ async def async_setup_entry(
         password=user_cfg[CONF_PASSWORD],
         user_agent=user_cfg.get(CONF_USER_AGENT),
         tfa_device_token=user_cfg.get("tfa_device_token"),
+        max_request_attempts=1,
     )
 
     try:
         try:
-            await api_object.async_authenticate()
+            async with asyncio.timeout(120):
+                await api_object.async_authenticate()
+                accounts: Mapping[AccountID, "Account"] = (
+                    await api_object.async_update_accounts(with_related=True)
+                )
 
-            # Fetch all accounts
-            accounts: Mapping[AccountID, "Account"] = (
-                await api_object.async_update_accounts(with_related=True)
-            )
+        except (TimeoutError, OSError) as e:
+            raise ConfigEntryNotReady("Provider temporarily unavailable") from e
+
+        except TfaRequired as e:
+            raise ConfigEntryAuthFailed("SMS confirmation required") from e
 
         except EnergosbytException as e:
             err_cls = ConfigEntryNotReady
@@ -310,9 +317,8 @@ async def async_setup_entry(
                         "Ошибка авторизации" if IS_IN_RUSSIA else "Error authenticating"
                     )
 
-            err_txt += ": " + repr(e)
-            _LOGGER.error(log_prefix + err_txt)
-            raise err_cls(repr(e))
+            _LOGGER.warning(log_prefix + err_txt + " (%s)", type(e).__name__)
+            raise err_cls(err_txt) from e
 
     except BaseException:
         await api_object.async_close()
@@ -355,10 +361,18 @@ async def async_setup_entry(
                     f"ID: {existing_config_entry_id})"
                 )
             )
+            await api_object.async_close()
             await hass.config_entries.async_set_disabled_by(
                 config_entry.entry_id, DOMAIN
             )
             return False
+
+    # A successful login may rotate the trusted-device token. Persist it before
+    # attaching the entry's reload listener; the SMS code itself is never stored.
+    if api_object.tfa_device_token and api_object.tfa_device_token != config_entry.data.get("tfa_device_token"):
+        hass.config_entries.async_update_entry(
+            config_entry, data={**config_entry.data, "tfa_device_token": api_object.tfa_device_token}
+        )
 
     # Create placeholders
     api_objects[entry_id] = api_object
@@ -408,8 +422,8 @@ async def async_unload_entry(
     log_prefix = _make_log_prefix(config_entry, "setup")
     entry_id = config_entry.entry_id
 
-    update_delegators: UpdateDelegatorsDataType = hass.data[DATA_UPDATE_DELEGATORS].pop(
-        entry_id
+    update_delegators: UpdateDelegatorsDataType = hass.data[DATA_UPDATE_DELEGATORS].get(
+        entry_id, {}
     )
 
     tasks = [
@@ -420,8 +434,12 @@ async def async_unload_entry(
     unload_ok = all(await asyncio.gather(*tasks))
 
     if unload_ok:
-        hass.data[DATA_API_OBJECTS].pop(entry_id)
-        hass.data[DATA_FINAL_CONFIG].pop(entry_id)
+        hass.data[DATA_UPDATE_DELEGATORS].pop(entry_id, None)
+        api = hass.data[DATA_API_OBJECTS].pop(entry_id)
+        forget_api(api)
+        await api.async_close()
+        hass.data[DATA_FINAL_CONFIG].pop(entry_id, None)
+        hass.data[DATA_ENTITIES].pop(entry_id, None)
 
         cancel_listener = hass.data[DATA_UPDATE_LISTENERS].pop(entry_id)
         cancel_listener()

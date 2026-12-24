@@ -21,10 +21,12 @@ from homeassistant.const import CONF_TYPE, CONF_USERNAME
 from homeassistant.core import callback
 from homeassistant.helpers.entity_platform import EntityPlatform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.importlib import async_import_module
 
 from custom_components.lkcomu_interrao.const import DOMAIN
 from inter_rao_energosbyt.enums import ProviderType, ResponseCodes
-from inter_rao_energosbyt.exceptions import EnergosbytException
+from inter_rao_energosbyt.exceptions import EnergosbytException, TfaRequired
+from homeassistant.exceptions import ConfigEntryAuthFailed
 
 if TYPE_CHECKING:
     from inter_rao_energosbyt.interfaces import BaseEnergosbytAPI
@@ -60,10 +62,9 @@ def _find_existing_entry(
             return config_entry
 
 
-def import_api_cls(type_: str) -> Type["BaseEnergosbytAPI"]:
-    return __import__(
-        "inter_rao_energosbyt.api." + type_, globals(), locals(), ("API",)
-    ).API
+async def async_import_api_cls(hass: HomeAssistant, type_: str) -> Type["BaseEnergosbytAPI"]:
+    module = await async_import_module(hass, "inter_rao_energosbyt.api." + type_)
+    return module.API
 
 
 _RE_USERNAME_MASK = re.compile(r"^(\W*)(.).*(.)$")
@@ -156,17 +157,56 @@ _T = TypeVar("_T")
 _RT = TypeVar("_RT")
 
 
+class _AuthGate:
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.generation = 0
+        self.reauth_required = False
+        self.retry_after = 0.0
+
+
+_AUTH_GATES = {}
+
+
+def forget_api(api):
+    _AUTH_GATES.pop(api, None)
+
+
 async def with_auto_auth(
     api: "BaseEnergosbytAPI",
     async_getter: Callable[..., Coroutine[Any, Any, _RT]],
     *args,
     **kwargs,
 ) -> _RT:
+    gate = _AUTH_GATES.setdefault(api, _AuthGate())
+    async with gate.lock:
+        if gate.reauth_required:
+            raise ConfigEntryAuthFailed("SMS confirmation required")
+        generation = gate.generation
     try:
-        return await async_getter(*args, **kwargs)
+        async with asyncio.timeout(120):
+            return await async_getter(*args, **kwargs)
     except EnergosbytException as exc:
         if len(exc.args) < 3 or exc.args[1] != ResponseCodes.NOT_AUTHENTICATED:
             raise
-        await api.async_authenticate()
-        return await async_getter(*args, **kwargs)
+        async with gate.lock:
+            if gate.reauth_required:
+                raise ConfigEntryAuthFailed("SMS confirmation required")
+            if generation == gate.generation:
+                loop = asyncio.get_running_loop()
+                if loop.time() < gate.retry_after:
+                    raise
+                try:
+                    async with asyncio.timeout(120):
+                        await api.async_authenticate()
+                except TfaRequired as exc:
+                    gate.reauth_required = True
+                    raise ConfigEntryAuthFailed("SMS confirmation required") from exc
+                except (EnergosbytException, TimeoutError, OSError):
+                    gate.retry_after = loop.time() + 60
+                    raise
+                gate.retry_after = 0.0
+                gate.generation += 1
+        async with asyncio.timeout(120):
+            return await async_getter(*args, **kwargs)
 

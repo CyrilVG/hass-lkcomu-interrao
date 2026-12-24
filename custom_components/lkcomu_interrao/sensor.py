@@ -21,6 +21,13 @@ from typing import (
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.components.sensor import RestoreSensor, SensorDeviceClass, SensorStateClass
+from homeassistant.const import CONF_SCAN_INTERVAL, UnitOfEnergy
+from homeassistant.core import callback
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from inter_rao_energosbyt.enums import ServiceType
+from ._meter_values import monotonic_reading, valid_reading
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_SERVICE,
@@ -379,6 +386,7 @@ class LkcomuAccount(LkcomuInterRAOEntity[Account]):
         account: "Account",
         config_entry: ConfigEntry,
         account_config: ConfigType,
+        *, hass=None,
     ):
         entity_key = account.id
         try:
@@ -452,7 +460,7 @@ class LkcomuAccount(LkcomuInterRAOEntity[Account]):
                 event_data[ATTR_SUM] += payment.amount
                 results.append(payment_to_attrs(payment))
 
-        except BaseException as e:
+        except Exception as e:
             event_data[ATTR_COMMENT] = "Unknown error: %r" % e
             _LOGGER.exception(event_data[ATTR_COMMENT])
             raise
@@ -504,7 +512,7 @@ class LkcomuAccount(LkcomuInterRAOEntity[Account]):
                 event_data[ATTR_SUM] += invoice.total
                 results.append(invoice_to_attrs(invoice))
 
-        except BaseException as e:
+        except Exception as e:
             event_data[ATTR_COMMENT] = "Unknown error: %r" % e
             _LOGGER.exception(event_data[ATTR_COMMENT])
             raise
@@ -563,6 +571,88 @@ class LkcomuAccount(LkcomuInterRAOEntity[Account]):
             _LOGGER.info(self.log_prefix + "End handling indications calculation")
 
 
+class MeterCoordinator(DataUpdateCoordinator):
+    """One meter snapshot per account, shared by status and tariff entities."""
+
+    def __init__(self, hass, config_entry, account, interval):
+        super().__init__(
+            hass, _LOGGER, config_entry=config_entry, name="Inter RAO meters",
+            update_interval=interval,
+        )
+        self.account = account
+
+    async def _async_update_data(self):
+        try:
+            return await with_auto_auth(self.account.api, self.account.async_get_meters)
+        except ConfigEntryAuthFailed:
+            raise
+        except (EnergosbytException, TimeoutError, OSError, ValueError, TypeError) as exc:
+            raise UpdateFailed("Could not retrieve meters: " + type(exc).__name__) from exc
+
+
+class LkcomuMeterIndication(RestoreSensor):
+    """Cumulative electricity reading for one real tariff zone."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_should_poll = False
+
+    def __init__(self, parent, zone_id):
+        self._parent = parent
+        self._zone_id = zone_id
+        self._coordinator = parent._coordinator
+        self._attr_unique_id = f"{parent.unique_id}_zone_{zone_id}"
+        self.entity_id = f"{parent.entity_id}_{slugify(str(zone_id))}"
+        self._attr_name = f"{parent.name} {str(zone_id).upper()}"
+        self._attr_device_info = parent.device_info
+        self._attr_native_value = None
+        self._attr_available = False
+        self._linked = False
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        last = await self.async_get_last_sensor_data()
+        if last is not None and last.native_unit_of_measurement == self.native_unit_of_measurement:
+            self._attr_native_value = valid_reading(last.native_value)
+        self._linked = True
+        self.async_on_remove(self._coordinator.async_add_listener(self._handle_update))
+        self._handle_update()
+
+    async def async_will_remove_from_hass(self):
+        self._linked = False
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _handle_update(self):
+        meter = (self._coordinator.data or {}).get(self._parent._meter.id)
+        zone = None if meter is None else meter.zones.get(self._zone_id)
+        reading = None if zone is None else monotonic_reading(
+            zone.today_indication, zone.last_indication, self._attr_native_value
+        )
+        self._attr_available = self._coordinator.last_update_success and reading is not None
+        if self._attr_available:
+            self._attr_native_value = reading
+        # On unavailability retain last genuine value internally for restore/guard,
+        # while HA exposes unavailable, not a fabricated zero.
+        self.async_write_ha_state()
+
+    async def async_update(self):
+        if self._linked:
+            await self._coordinator.async_request_refresh()
+
+    @property
+    def extra_state_attributes(self):
+        meter = (self._coordinator.data or {}).get(self._parent._meter.id)
+        zone = None if meter is None else meter.zones.get(self._zone_id)
+        return {
+            "zone_id": self._zone_id,
+            "zone_name": None if zone is None else zone.name,
+            "last_indication": None if zone is None else zone.last_indication,
+            "today_indication": None if zone is None else zone.today_indication,
+        }
+
+
 class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
     """The class for this sensor"""
 
@@ -577,9 +667,11 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
         },
     }
 
-    def __init__(self, *args, meter: AbstractMeter, **kwargs) -> None:
+    def __init__(self, *args, meter: AbstractMeter, coordinator, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._meter = meter
+        self._coordinator = coordinator
+        self._coordinator_linked = False
 
         self.entity_id: Optional[str] = f"sensor." + slugify(
             f"{self.account_provider_code or 'unknown'}_{self._account.code}_meter_{self.code}"
@@ -596,46 +688,80 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
         account: "Account",
         config_entry: ConfigEntry,
         account_config: ConfigType,
+        *, hass=None,
     ):
         new_meter_entities = []
-        if isinstance(account, AbstractAccountWithMeters):
-            try:
-                meters = await account.async_get_meters()
-            except ValueError as exc:
-                _LOGGER.warning(
-                    "[%s][meters] Failed to load meters due to invalid date value: %r",
-                    mask_username(account.code),
-                    exc,
-                )
-                return None
-
-            for meter_id, meter in meters.items():
-                entity_key = (account.id, meter_id)
-                try:
-                    entity = entities[entity_key]
-                except KeyError:
-                    entity = cls(
-                        account,
-                        account_config,
-                        meter=meter,
-                    )
-                    entities[entity_key] = entity
-                    new_meter_entities.append(entity)
-                else:
-                    if entity.enabled:
-                        entity.async_schedule_update_ha_state(force_refresh=True)
-
-        return new_meter_entities if new_meter_entities else None
-
-    async def async_update_internal(self) -> None:
-        meters = await self._account.async_get_meters()
-        meter = meters.get(self._meter.id)
-        if meter is None:
-            self.hass.async_create_task(self.async_remove())
+        if not isinstance(account, AbstractAccountWithMeters):
+            return None
+        coordinator = next((
+            entity._coordinator for key, entity in entities.items()
+            if isinstance(entity, cls) and key[0] == account.id
+        ), None)
+        if coordinator is None:
+            coordinator = MeterCoordinator(
+                hass, config_entry, account, account_config[CONF_SCAN_INTERVAL][CONF_METERS],
+            )
         else:
-            self.register_supported_services(meter)
+            coordinator.account = account
+        await coordinator.async_refresh()
+        if not coordinator.last_update_success:
+            _LOGGER.warning("Meter discovery temporarily unavailable")
+            return None
+        for meter_id, meter in (coordinator.data or {}).items():
+            key = (account.id, meter_id)
+            entity = entities.get(key)
+            if entity is None:
+                entity = cls(account, account_config, meter=meter, coordinator=coordinator)
+                entities[key] = entity
+                new_meter_entities.append(entity)
+            # Units must come from an explicit service type, never guess from provider.
+            if (account.service_type == ServiceType.ELECTRICITY
+                    and not account_config[CONF_DEV_PRESENTATION]):
+                for zone_id in meter.zones:
+                    zone_key = (account.id, meter_id, zone_id)
+                    if zone_key not in entities:
+                        child = LkcomuMeterIndication(entity, zone_id)
+                        entities[zone_key] = child
+                        new_meter_entities.append(child)
+        return new_meter_entities or None
 
+    @property
+    def available(self):
+        return (
+            self._coordinator.last_update_success
+            and self._meter.id in (self._coordinator.data or {})
+        )
+
+    async def async_added_to_hass(self):
+        self._coordinator_linked = True
+        self.async_on_remove(self._coordinator.async_add_listener(self._handle_meter_update))
+        self._handle_meter_update()
+
+    def updater_restart(self):
+        # Coordinator owns the polling schedule.
+        self.updater_stop()
+
+    async def async_will_remove_from_hass(self):
+        self._coordinator_linked = False
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _handle_meter_update(self):
+        meter = (self._coordinator.data or {}).get(self._meter.id)
+        if meter is not None:
             self._meter = meter
+        self.async_write_ha_state()
+
+    async def async_update(self):
+        if self._coordinator_linked:
+            await self._coordinator.async_request_refresh()
+        await self.async_update_internal()
+
+    async def async_update_internal(self):
+        meter = (self._coordinator.data or {}).get(self._meter.id)
+        if meter is not None:
+            self._meter = meter
+            self.register_supported_services(meter)
 
     #################################################################################
     # Data-oriented implementation of inherent class
@@ -698,19 +824,24 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
 
             # noinspection PyUnresolvedReferences
             today = date.today()
-            start_date, end_date = met.submission_period
-            attributes[ATTR_SUBMIT_PERIOD_START] = start_date.isoformat()
-            attributes[ATTR_SUBMIT_PERIOD_END] = end_date.isoformat()
-            attributes[ATTR_SUBMIT_PERIOD_ACTIVE] = start_date <= today <= end_date
-
-            if date.today() >= end_date:
-                remaining_days = 0
-            elif date.today() >= start_date:
-                remaining_days = (end_date - today).days
+            try:
+                start_date, end_date = met.submission_period
+            except (ValueError, TypeError, AttributeError):
+                start_date = end_date = None
+            if start_date is not None and end_date is not None:
+                attributes[ATTR_SUBMIT_PERIOD_START] = start_date.isoformat()
+                attributes[ATTR_SUBMIT_PERIOD_END] = end_date.isoformat()
+                attributes[ATTR_SUBMIT_PERIOD_ACTIVE] = start_date <= today <= end_date
+                remaining_days = (
+                    max(0, (end_date - today).days)
+                    if today >= start_date else (start_date - today).days
+                )
+                attributes[ATTR_REMAINING_DAYS] = remaining_days
             else:
-                remaining_days = (start_date - today).days
-
-            attributes[ATTR_REMAINING_DAYS] = remaining_days
+                attributes[ATTR_SUBMIT_PERIOD_START] = None
+                attributes[ATTR_SUBMIT_PERIOD_END] = None
+                attributes[ATTR_SUBMIT_PERIOD_ACTIVE] = False
+                attributes[ATTR_REMAINING_DAYS] = None
 
         last_indications_date = met.last_indications_date
         attributes[ATTR_LAST_INDICATIONS_DATE] = (
@@ -729,7 +860,7 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
                 submitted_indication = zone_def.today_indication
                 if submitted_indication is None and last_indications_date is not None:
                     # noinspection PyUnboundLocalVariable
-                    if start_date <= last_indications_date <= end_date:
+                    if start_date is not None and end_date is not None and start_date <= last_indications_date <= end_date:
                         submitted_indication = zone_def.last_indication
                 iterator.append(("period_indication", submitted_indication))
 
@@ -812,17 +943,14 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
                 raise ValueError(f"meter zone {zone_id} does not exist")
 
         if call_data[ATTR_INCREMENTAL]:
-            return {
-                zone_id: (
-                    (
-                        meter_zones[zone_id].today_indication
-                        or meter_zones[zone_id].last_indication
-                        or 0
-                    )
-                    + new_value
-                )
-                for zone_id, new_value in indications.items()
-            }
+            result = {}
+            for zone_id, new_value in indications.items():
+                zone = meter_zones[zone_id]
+                base = monotonic_reading(zone.today_indication, zone.last_indication, None)
+                if base is None:
+                    raise ValueError(f"No reliable current reading for {zone_id}")
+                result[zone_id] = base + new_value
+            return result
 
         return indications
 
@@ -854,9 +982,9 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
 
                 event_data[ATTR_INDICATIONS] = dict(indications)
 
-                await with_auto_auth(
-                    meter.account.api,
-                    meter.async_submit_indications,
+                if not self.available:
+                    raise ValueError("Meter data temporarily unavailable; refresh before submitting")
+                await meter.async_submit_indications(
                     **indications,
                     ignore_periods=call_data[ATTR_IGNORE_PERIOD],
                     ignore_values=call_data[ATTR_IGNORE_INDICATIONS],
@@ -866,7 +994,7 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
                 event_data[ATTR_COMMENT] = "API error: %s" % e
                 raise
 
-            except BaseException as e:
+            except Exception as e:
                 event_data[ATTR_COMMENT] = "Unknown error: %r" % e
                 _LOGGER.error(event_data[ATTR_COMMENT])
                 raise
@@ -920,7 +1048,7 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
             event_data[ATTR_COMMENT] = "Error: %s" % e
             raise
 
-        except BaseException as e:
+        except Exception as e:
             event_data[ATTR_COMMENT] = "Unknown error: %r" % e
             _LOGGER.exception(event_data[ATTR_COMMENT])
             raise
@@ -1029,6 +1157,7 @@ class LkcomuLastInvoice(LkcomuInterRAOEntity[AbstractAccountWithInvoices]):
         account: "Account",
         config_entry: ConfigEntry,
         account_config: ConfigType,
+        *, hass=None,
     ):
         entity_key = account.id
         if isinstance(account, AbstractAccountWithInvoices):

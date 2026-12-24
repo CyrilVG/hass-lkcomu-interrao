@@ -29,7 +29,17 @@
         "data": {
           "nn_tfa_code": "SMS code"
         }
+      },
+      "reauth_confirm": {
+        "title": "Re-authentication",
+        "description": "Enter your password. You may be asked for an SMS code.",
+        "data": {
+          "password": "Password"
+        }
       }
+    },
+    "abort": {
+      "reauth_successful": "Re-authentication successful"
     }
   },
   "options": {

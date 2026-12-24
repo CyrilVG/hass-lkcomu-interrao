@@ -31,7 +31,7 @@ from homeassistant.const import (
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from custom_components.lkcomu_interrao._util import import_api_cls
+from custom_components.lkcomu_interrao._util import async_import_api_cls
 from custom_components.lkcomu_interrao.const import (
     API_TYPE_DEFAULT,
     API_TYPE_NAMES,
@@ -86,6 +86,7 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         self._accounts: Optional[Mapping[int, "Account"]] = None
         self._pending_api = None
         self._pending_config = None
+        self._reauth_entry = None
 
         self.schema_user = None
 
@@ -109,6 +110,24 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return urlparse(api_cls.BASE_URL).netloc + " (" + username + ")"
 
+    async def async_step_reauth(self, entry_data):
+        self._reauth_entry = self._get_reauth_entry()
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        if user_input is None:
+            return self.async_show_form(
+                step_id="reauth_confirm",
+                data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
+            )
+        entry_data = self._reauth_entry.data
+        return await self.async_step_user({
+            CONF_TYPE: entry_data[CONF_TYPE],
+            CONF_USERNAME: entry_data[CONF_USERNAME],
+            CONF_PASSWORD: user_input[CONF_PASSWORD],
+            CONF_USER_AGENT: entry_data.get(CONF_USER_AGENT, DEFAULT_USER_AGENT),
+        })
+
     # Initial step for user interaction
     async def async_step_user(
         self, user_input: Optional[ConfigType] = None
@@ -127,6 +146,8 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
             self.schema_user = vol.Schema(schema_user)
 
         if user_input is None:
+            if self._reauth_entry is not None:
+                return await self.async_step_reauth_confirm()
             return self.async_show_form(step_id="user", data_schema=self.schema_user)
 
         if self._pending_api is not None:
@@ -134,14 +155,19 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
             self._pending_api = None
             self._pending_config = None
 
+        if self._reauth_entry is not None:
+            user_input = dict(user_input)
+            user_input[CONF_TYPE] = self._reauth_entry.data[CONF_TYPE]
+            user_input[CONF_USERNAME] = self._reauth_entry.data[CONF_USERNAME]
+
         username = user_input[CONF_USERNAME]
         type_ = user_input[CONF_TYPE]
 
-        if await self._check_entry_exists(type_, username):
+        if self._reauth_entry is None and await self._check_entry_exists(type_, username):
             return self.async_abort(reason="already_configured_service")
 
         try:
-            api_cls = import_api_cls(type_)
+            api_cls = await async_import_api_cls(self.hass, type_)
         except (ImportError, AttributeError):
             _LOGGER.error("Could not find API type: %s", type_)
             return self.async_abort(reason="api_load_error")
@@ -151,6 +177,7 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
             password=user_input[CONF_PASSWORD],
             user_agent=user_input.get(CONF_USER_AGENT, DEFAULT_USER_AGENT),
             tfa_device_token=user_input.get("tfa_device_token"),
+            max_request_attempts=1,
         )
 
         try:
@@ -205,9 +232,10 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors={"base": "update_accounts_error"},
             )
 
-        await api.async_close()
-
         self._current_config = dict(user_input)
+        if api.tfa_device_token:
+            self._current_config["tfa_device_token"] = api.tfa_device_token
+        await api.async_close()
         return await self.async_step_select()
 
     async def async_step_tfa(self, user_input=None):
@@ -255,6 +283,16 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: Optional[ConfigType] = None
     ) -> Dict[str, Any]:
         accounts, current_config = self._accounts, self._current_config
+        if self._reauth_entry is not None and current_config is not None and accounts is not None:
+            # Preserve all existing selection/options and the config entry identity.
+            return self.async_update_reload_and_abort(
+                self._reauth_entry,
+                data_updates={
+                    CONF_PASSWORD: current_config[CONF_PASSWORD],
+                    CONF_USER_AGENT: current_config.get(CONF_USER_AGENT, DEFAULT_USER_AGENT),
+                    "tfa_device_token": current_config.get("tfa_device_token") or "",
+                },
+            )
         if user_input is None:
             if accounts is None or current_config is None:
                 return await self.async_step_user()
@@ -284,7 +322,7 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_create_entry(
             title=self.make_entry_title(
-                import_api_cls(current_config[CONF_TYPE]),
+                await async_import_api_cls(self.hass, current_config[CONF_TYPE]),
                 current_config[CONF_USERNAME],
             ),
             data=_flatten(current_config),
@@ -302,7 +340,7 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         if await self._check_entry_exists(type_, username):
             return self.async_abort(reason="already_exists")
 
-        api_cls = import_api_cls(type_)
+        api_cls = await async_import_api_cls(self.hass, type_)
 
         return self.async_create_entry(
             title=self.make_entry_title(api_cls, username),

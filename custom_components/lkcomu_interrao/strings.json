@@ -1,0 +1,57 @@
+{
+  "config": {
+    "error": {
+      "authentication_error": "Authentication error! This might be due to bad credentials or server connectivity issues",
+      "api_load_error": "API loading error. Please, report this to the developer as soon as possible!",
+      "update_accounts_error": "Account retrieval failed. Please try again later."
+    },
+    "step": {
+      "user": {
+        "data": {
+          "type": "Personal cabinet type",
+          "username": "Username",
+          "password": "Password",
+          "user_agent": "User-Agent header"
+        },
+        "description": "Enter credentials for the chosen personal cabinet.\n\nAll accounts tied to your personal cabinet will be added.",
+        "title": "Authorization"
+      },
+      "select": {
+        "data": {
+          "accounts": "Accounts"
+        },
+        "description": "Select accounts that you would like to be added on load, or leave empty to add all accounts automatically.",
+        "title": "Account selection"
+      },
+      "tfa": {
+        "title": "SMS verification",
+        "description": "Enter the four-digit SMS code from the provider. Restart setup if it has expired.",
+        "data": {
+          "nn_tfa_code": "SMS code"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authentication",
+        "description": "Enter your password. You may be asked for an SMS code.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "abort": {
+      "reauth_successful": "Re-authentication successful"
+    }
+  },
+  "options": {
+    "abort": {
+      "yaml_not_supported": "Changing parameters is done inside YAML configuration file"
+    },
+    "step": {
+      "init": {
+        "data": {},
+        "description": ""
+      }
+    }
+  },
+  "title": "Inter RAO Personal Cabinet (Energosbyt)"
+}

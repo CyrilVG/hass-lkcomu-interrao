@@ -85,6 +85,7 @@ class LkcomuInterRAOLastPayment(
         account: "Account",
         config_entry: ConfigEntry,
         account_config: ConfigType,
+        *, hass=None,
     ) -> Optional[Iterable[_TLkcomuInterRAOEntity]]:
         if isinstance(account, AbstractAccountWithPayments):
             entity_key = account.id

@@ -184,10 +184,11 @@ async def async_refresh_api_data(hass: HomeAssistant, config_entry: ConfigEntry)
         return
 
     try:
-        provider_icons = await async_get_icons_for_providers(
-            api, set(map(lambda x: x.provider_type, accounts.values()))
-        )
-    except BaseException as e:
+        async with asyncio.timeout(15):
+            provider_icons = await async_get_icons_for_providers(
+                api, set(map(lambda x: x.provider_type, accounts.values()))
+            )
+    except Exception as e:
         _LOGGER.warning(
             log_prefix_base
             + "[logos] "
@@ -197,7 +198,7 @@ async def async_refresh_api_data(hass: HomeAssistant, config_entry: ConfigEntry)
                 else "Error occurred while updating logos"
             )
             + ": "
-            + repr(e)
+            + type(e).__name__
         )
     else:
         if provider_icons:
@@ -213,14 +214,7 @@ async def async_refresh_api_data(hass: HomeAssistant, config_entry: ConfigEntry)
     dev_log_prefix = log_prefix_base + "[dev] "
 
     if dev_presentation:
-        from pprint import pformat
-
-        _LOGGER.debug(
-            dev_log_prefix
-            + ("Конечная конфигурация:" if IS_IN_RUSSIA else "Final configuration:")
-            + "\n"
-            + pformat(final_config)
-        )
+        _LOGGER.debug(dev_log_prefix + "Developer presentation enabled")
 
     platform_tasks = {}
 
@@ -294,6 +288,7 @@ async def async_refresh_api_data(hass: HomeAssistant, config_entry: ConfigEntry)
                         account,
                         config_entry,
                         account_config,
+                        hass=hass,
                     )
                 )
 
@@ -302,7 +297,7 @@ async def async_refresh_api_data(hass: HomeAssistant, config_entry: ConfigEntry)
         async def _wrap_update_task(update_task):
             try:
                 return await update_task
-            except BaseException as task_exception:
+            except Exception as task_exception:
                 _LOGGER.exception(
                     f"Error occurred during task execution: {repr(task_exception)}",
                     exc_info=task_exception,
@@ -549,7 +544,7 @@ class LkcomuInterRAOEntity(Entity, Generic[_TAccount]):
                 cls_entities = data_entities.get(self.__class__)
                 if cls_entities:
                     remove_indices = []
-                    for idx, entity in enumerate(cls_entities):
+                    for idx, entity in cls_entities.items():
                         if self is entity:
                             remove_indices.append(idx)
                     for idx in remove_indices:
@@ -614,6 +609,7 @@ class LkcomuInterRAOEntity(Entity, Generic[_TAccount]):
         account: "Account",
         config_entry: ConfigEntry,
         account_config: ConfigType,
+        *, hass=None,
     ) -> Optional[Iterable[_TLkcomuInterRAOEntity]]:
         raise NotImplementedError
 

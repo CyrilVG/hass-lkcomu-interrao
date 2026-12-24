@@ -29,7 +29,17 @@
         "data": {
           "nn_tfa_code": "Код из SMS"
         }
+      },
+      "reauth_confirm": {
+        "title": "Повторная авторизация",
+        "description": "Введите пароль. Может потребоваться код из SMS.",
+        "data": {
+          "password": "Пароль"
+        }
       }
+    },
+    "abort": {
+      "reauth_successful": "Повторная авторизация выполнена"
     }
   },
   "options": {
