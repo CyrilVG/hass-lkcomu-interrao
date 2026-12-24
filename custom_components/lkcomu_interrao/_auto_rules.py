@@ -92,6 +92,21 @@ class AttemptJournal:
     def exists(self, key):
         return (self.root / (key + ".json")).exists()
 
+    def read(self, key):
+        """Read a marker without ever creating or modifying a claim."""
+        try:
+            with (self.root / (key + ".json")).open(encoding="utf-8") as file:
+                record = json.load(file)
+        except FileNotFoundError:
+            return None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return {"status": "uncertain", "reason": "journal_invalid"}
+        if not isinstance(record, dict) or record.get("status") not in {
+            "attempted", "uncertain", "accepted", "confirmed",
+        }:
+            return {"status": "uncertain", "reason": "journal_invalid"}
+        return record
+
     @staticmethod
     def _sync_directory(path):
         fd = os.open(path, os.O_RDONLY)

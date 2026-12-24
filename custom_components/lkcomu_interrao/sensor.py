@@ -29,6 +29,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from inter_rao_energosbyt.enums import ServiceType
 from ._meter_values import monotonic_reading, valid_reading
+from ._meter_display import build_display_entities
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_SERVICE,
@@ -595,6 +596,7 @@ class MeterCoordinator(DataUpdateCoordinator):
 class LkcomuMeterIndication(RestoreSensor):
     """Cumulative electricity reading for one real tariff zone."""
 
+    _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
@@ -606,7 +608,10 @@ class LkcomuMeterIndication(RestoreSensor):
         self._coordinator = parent._coordinator
         self._attr_unique_id = f"{parent.unique_id}_zone_{zone_id}"
         self.entity_id = f"{parent.entity_id}_{slugify(str(zone_id))}"
-        self._attr_name = f"{parent.name} {str(zone_id).upper()}"
+        if zone_id in ("t1", "t2", "t3"):
+            self._attr_translation_key = f"meter_lk_{zone_id}"
+        else:
+            self._attr_name = str(zone_id).upper()
         self._attr_device_info = parent.device_info
         self._attr_native_value = None
         self._attr_available = False
@@ -728,6 +733,12 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
                     if zone_key not in entities:
                         child = LkcomuMeterIndication(entity, zone_id)
                         entities[zone_key] = child
+                        new_meter_entities.append(child)
+                if (isinstance(meter, AbstractSubmittableMeter)
+                        and meter.zones and set(meter.zones).issubset({"t1", "t2", "t3"})
+                        and (account.id, meter_id, "info", "auto_status") not in entities):
+                    for kind, child in build_display_entities(entity, config_entry, hass).items():
+                        entities[(account.id, meter_id, "info", kind)] = child
                         new_meter_entities.append(child)
         return new_meter_entities or None
 

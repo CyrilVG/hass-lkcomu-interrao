@@ -84,5 +84,63 @@
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "meter_lk_t1": {
+        "name": "Т1 — ЛК"
+      },
+      "meter_lk_t2": {
+        "name": "Т2 — ЛК"
+      },
+      "meter_lk_t3": {
+        "name": "Т3 — ЛК"
+      },
+      "meter_local_t1": {
+        "name": "Т1 — текущие (HA)"
+      },
+      "meter_local_t2": {
+        "name": "Т2 — текущие (HA)"
+      },
+      "meter_local_t3": {
+        "name": "Т3 — текущие (HA)"
+      },
+      "meter_difference": {
+        "name": "Разница с ЛК (сумма)"
+      },
+      "meter_window": {
+        "name": "Период передачи"
+      },
+      "meter_last_submission": {
+        "name": "Дата показаний ЛК"
+      },
+      "meter_auto_status": {
+        "name": "Автоотправка",
+        "state": {
+          "not_configured": "Не настроена",
+          "disabled": "Выключена",
+          "scheduled": "По расписанию",
+          "waiting": "Ожидает отправки",
+          "outside_period": "Вне периода",
+          "provider_unavailable": "ЛК недоступен",
+          "blocked": "Заблокирована",
+          "already_submitted": "Уже передано",
+          "accepted": "Принято",
+          "confirmed": "Подтверждено",
+          "uncertain": "Неопределённый результат",
+          "checking": "Проверка"
+        }
+      },
+      "meter_attempt_status": {
+        "name": "Попытка передачи за период",
+        "state": {
+          "checking": "Проверка",
+          "not_attempted": "Не было",
+          "accepted": "Принято",
+          "confirmed": "Подтверждено",
+          "uncertain": "Неопределённый результат"
+        }
+      }
+    }
   }
 }

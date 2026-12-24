@@ -13,5 +13,5 @@
     "python-dateutil>=2.8.1",
     "inter-rao-energosbyt-python @ https://github.com/sstyle/inter-rao-energosbyt-python/archive/3f52c36ee39d9a64ba76311b54493a7846c19004.zip"
   ],
-  "version": "2026.12.24.2"
+  "version": "2026.12.24.3"
 }

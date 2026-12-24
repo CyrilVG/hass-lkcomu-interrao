@@ -84,5 +84,63 @@
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "meter_lk_t1": {
+        "name": "T1 — provider"
+      },
+      "meter_lk_t2": {
+        "name": "T2 — provider"
+      },
+      "meter_lk_t3": {
+        "name": "T3 — provider"
+      },
+      "meter_local_t1": {
+        "name": "T1 — current (HA)"
+      },
+      "meter_local_t2": {
+        "name": "T2 — current (HA)"
+      },
+      "meter_local_t3": {
+        "name": "T3 — current (HA)"
+      },
+      "meter_difference": {
+        "name": "Difference from provider (total)"
+      },
+      "meter_window": {
+        "name": "Submission period"
+      },
+      "meter_last_submission": {
+        "name": "Last reading date (provider)"
+      },
+      "meter_auto_status": {
+        "name": "Automatic submission",
+        "state": {
+          "not_configured": "Not configured",
+          "disabled": "Off",
+          "scheduled": "Scheduled",
+          "waiting": "Awaiting submission",
+          "outside_period": "Outside period",
+          "provider_unavailable": "Provider unavailable",
+          "blocked": "Blocked",
+          "already_submitted": "Already submitted",
+          "accepted": "Accepted",
+          "confirmed": "Confirmed",
+          "uncertain": "Uncertain result",
+          "checking": "Checking"
+        }
+      },
+      "meter_attempt_status": {
+        "name": "Submission attempt this period",
+        "state": {
+          "checking": "Checking",
+          "not_attempted": "No attempt",
+          "accepted": "Accepted",
+          "confirmed": "Confirmed",
+          "uncertain": "Uncertain result"
+        }
+      }
+    }
   }
 }
