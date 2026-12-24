@@ -3,6 +3,7 @@ Sensor for Inter RAO cabinet.
 Retrieves indications regarding current state of accounts.
 """
 
+import asyncio
 import logging
 import re
 from datetime import date, datetime
@@ -25,7 +26,7 @@ from homeassistant.components.sensor import RestoreSensor, SensorDeviceClass, Se
 from homeassistant.const import CONF_SCAN_INTERVAL, UnitOfEnergy
 from homeassistant.core import callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from inter_rao_energosbyt.enums import ServiceType
 from ._meter_values import monotonic_reading, valid_reading
 from homeassistant.const import (
@@ -105,6 +106,7 @@ from custom_components.lkcomu_interrao.const import (
     CONF_LOGOS,
     CONF_METERS,
     DATA_PROVIDER_LOGOS,
+    DATA_AUTO_SUBMIT,
     DOMAIN,
     FORMAT_VAR_ID,
     FORMAT_VAR_TYPE_EN,
@@ -661,6 +663,9 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
     _supported_services: ClassVar[SupportedServicesType] = {
         (AbstractSubmittableMeter, FEATURE_PUSH_INDICATIONS): {
             "push_indications": SERVICE_PUSH_INDICATIONS_SCHEMA,
+            "push_configured_indications": cv.make_entity_service_schema({
+                vol.Optional("confirm", default=False): cv.boolean,
+            }),
         },
         (AbstractCalculatableMeter, FEATURE_CALCULATE_INDICATIONS): {
             "calculate_indications": SERVICE_CALCULATE_INDICATIONS_SCHEMA,
@@ -672,6 +677,7 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
         self._meter = meter
         self._coordinator = coordinator
         self._coordinator_linked = False
+        self._submission_lock = asyncio.Lock()
 
         self.entity_id: Optional[str] = f"sensor." + slugify(
             f"{self.account_provider_code or 'unknown'}_{self._account.code}_meter_{self.code}"
@@ -954,6 +960,15 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
 
         return indications
 
+    async def async_service_push_configured_indications(self, confirm=False):
+        """Preview configured readings, or explicitly submit with the period guard."""
+        manager = self.hass.data.get(DATA_AUTO_SUBMIT, {}).get(
+            self._coordinator.config_entry.entry_id
+        )
+        if manager is None or self._account.service_type != ServiceType.ELECTRICITY:
+            raise HomeAssistantError("Managed electricity submission is unavailable")
+        await manager.run(self, confirm=confirm, manual=True)
+
     async def async_service_push_indications(self, **call_data):
         """
         Push indications entity service.
@@ -982,13 +997,14 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
 
                 event_data[ATTR_INDICATIONS] = dict(indications)
 
-                if not self.available:
-                    raise ValueError("Meter data temporarily unavailable; refresh before submitting")
-                await meter.async_submit_indications(
-                    **indications,
-                    ignore_periods=call_data[ATTR_IGNORE_PERIOD],
-                    ignore_values=call_data[ATTR_IGNORE_INDICATIONS],
-                )
+                async with self._submission_lock:
+                    if not self.available:
+                        raise ValueError("Meter data temporarily unavailable; refresh before submitting")
+                    await meter.async_submit_indications(
+                        **indications,
+                        ignore_periods=call_data[ATTR_IGNORE_PERIOD],
+                        ignore_values=call_data[ATTR_IGNORE_INDICATIONS],
+                    )
 
             except EnergosbytException as e:
                 event_data[ATTR_COMMENT] = "API error: %s" % e

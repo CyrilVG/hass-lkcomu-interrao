@@ -136,3 +136,8 @@ FORMAT_VAR_PROVIDER_NAME: Final = "provider_name"
 FORMAT_VAR_TYPE_EN: Final = "type_en"
 FORMAT_VAR_TYPE_RU: Final = "type_ru"
 
+
+# Managed submission is stored separately from the legacy API/account schema.
+CONF_AUTO_SUBMIT = "auto_submit"
+DATA_AUTO_SUBMIT = DOMAIN + "_auto_submit"
+EVENT_AUTO_SUBMIT = DOMAIN + "_auto_submission"

@@ -44,14 +44,45 @@
   },
   "options": {
     "abort": {
-      "yaml_not_supported": "Changing parameters is done inside YAML configuration file"
+      "yaml_not_supported": "Changing parameters is done inside YAML configuration file",
+      "no_supported_meters": "No electricity meter capable of submission is available. Load the integration first."
     },
     "step": {
       "init": {
-        "data": {},
-        "description": ""
+        "title": "Choose an electricity meter",
+        "data": {
+          "meter": "Meter"
+        }
+      },
+      "auto_config": {
+        "title": "Automatic meter submission",
+        "description": "Automatic submission is off by default. Configure sources and preview push_configured_indications first. When enabled, submission is attempted on or after the configured day and time, only during an allowed period. At most one attempt per billing month.",
+        "data": {
+          "enabled": "Enable automatic submission",
+          "day": "Day of month (1–28)",
+          "time": "Submission time",
+          "source_t1": "T1 source",
+          "source_t2": "T2 source",
+          "source_t3": "T3 source",
+          "health_source": "Underlying meter (optional; 2-hour freshness check)"
+        }
       }
+    },
+    "error": {
+      "invalid_sources": "Choose distinct available cumulative energy sensors in kWh for each tariff."
     }
   },
-  "title": "Inter RAO Personal Cabinet (Energosbyt)"
+  "title": "Inter RAO Personal Cabinet (Energosbyt)",
+  "services": {
+    "push_configured_indications": {
+      "name": "Submit configured indications",
+      "description": "Previews readings by default. Explicit confirmation triggers guarded submission.",
+      "fields": {
+        "confirm": {
+          "name": "Confirm real submission",
+          "description": "Leave disabled for a dry run"
+        }
+      }
+    }
+  }
 }

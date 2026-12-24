@@ -1,3 +1,16 @@
+push_configured_indications:
+  description: 'Проверить настроенные показания или передать их с защитой от повторов'
+  target:
+    entity:
+      device_class: lkcomu_interrao_meter
+  fields:
+    confirm:
+      description: 'Без подтверждения только проверка, без передачи показаний'
+      required: false
+      default: false
+      selector:
+        boolean:
+
 push_indications:
   description: 'Передать показания в личный кабинет'
   target:

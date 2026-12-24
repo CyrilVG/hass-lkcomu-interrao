@@ -41,6 +41,8 @@ from custom_components.lkcomu_interrao.const import (
     API_TYPE_DEFAULT,
     API_TYPE_NAMES,
     CONF_ACCOUNTS,
+    CONF_AUTO_SUBMIT,
+    DATA_AUTO_SUBMIT,
     CONF_LAST_INVOICE,
     CONF_METERS,
     CONF_NAME_FORMAT,
@@ -233,6 +235,8 @@ async def async_setup_entry(
 
         if config_entry.options:
             all_cfg.update(config_entry.options)
+        # Auto submission uses its own settings, not the legacy account schema.
+        all_cfg.pop(CONF_AUTO_SUBMIT, None)
 
         try:
             user_cfg = CONFIG_ENTRY_SCHEMA(all_cfg)
@@ -386,6 +390,11 @@ async def async_setup_entry(
         [SENSOR_DOMAIN, BINARY_SENSOR_DOMAIN],
     )
 
+    from ._auto_submit import AutoSubmitManager
+    manager = AutoSubmitManager(hass, config_entry)
+    hass.data.setdefault(DATA_AUTO_SUBMIT, {})[entry_id] = manager
+    manager.start()
+
     # Create options update listener
     update_listener = config_entry.add_update_listener(async_reload_entry)
     hass_data.setdefault(DATA_UPDATE_LISTENERS, {})[entry_id] = update_listener
@@ -422,6 +431,10 @@ async def async_unload_entry(
     log_prefix = _make_log_prefix(config_entry, "setup")
     entry_id = config_entry.entry_id
 
+    manager = hass.data.get(DATA_AUTO_SUBMIT, {}).get(entry_id)
+    if manager is not None:
+        await manager.stop()
+
     update_delegators: UpdateDelegatorsDataType = hass.data[DATA_UPDATE_DELEGATORS].get(
         entry_id, {}
     )
@@ -434,6 +447,7 @@ async def async_unload_entry(
     unload_ok = all(await asyncio.gather(*tasks))
 
     if unload_ok:
+        hass.data.get(DATA_AUTO_SUBMIT, {}).pop(entry_id, None)
         hass.data[DATA_UPDATE_DELEGATORS].pop(entry_id, None)
         api = hass.data[DATA_API_OBJECTS].pop(entry_id)
         forget_api(api)

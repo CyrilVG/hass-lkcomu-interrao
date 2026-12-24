@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections import OrderedDict
-from datetime import timedelta
+from datetime import time, timedelta
 from typing import (
     Any,
     ClassVar,
@@ -28,7 +28,8 @@ from homeassistant.const import (
     CONF_TYPE,
     CONF_USERNAME,
 )
-from homeassistant.helpers import config_validation as cv
+from homeassistant.core import callback
+from homeassistant.helpers import config_validation as cv, entity_registry as er, selector
 from homeassistant.helpers.typing import ConfigType
 
 from custom_components.lkcomu_interrao._util import async_import_api_cls
@@ -36,6 +37,7 @@ from custom_components.lkcomu_interrao.const import (
     API_TYPE_DEFAULT,
     API_TYPE_NAMES,
     CONF_ACCOUNTS,
+    CONF_AUTO_SUBMIT,
     CONF_LAST_INVOICE,
     CONF_METERS,
     CONF_NAME_FORMAT,
@@ -347,10 +349,110 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
             data={CONF_USERNAME: username, CONF_TYPE: type_},
         )
 
-    # @staticmethod
-    # @callback
-    # def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
-    #     return Inter RAOOptionsFlow(config_entry)
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return ManagedSubmissionOptionsFlow()
+
+
+class ManagedSubmissionOptionsFlow(OptionsFlow):
+    """Choose a meter and configure optional guarded submission per meter."""
+
+    def __init__(self):
+        self._meter_id = None
+
+    def _existing(self):
+        value = self.config_entry.options.get(CONF_AUTO_SUBMIT, {})
+        return dict(value) if isinstance(value, Mapping) else {}
+
+    async def async_step_init(self, user_input=None):
+        from ._auto_submit import configured_meters
+        meters = configured_meters(self.hass, self.config_entry)
+        choices = {key: str(obj.name or obj.entity_id or key) for key, obj in meters.items()}
+        for key, conf in self._existing().items():
+            choices.setdefault(key, conf.get("label", key))
+        if not choices:
+            return self.async_abort(reason="no_supported_meters")
+        if user_input is not None:
+            self._meter_id = user_input["meter"]
+            if self._meter_id not in choices:
+                return self.async_abort(reason="no_supported_meters")
+            return await self.async_step_auto_config()
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema({
+                vol.Required("meter", default=next(iter(choices))): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[{"value": key, "label": label} for key, label in choices.items()]
+                    )
+                )
+            }),
+        )
+
+    async def async_step_auto_config(self, user_input=None):
+        from ._auto_rules import SubmissionBlocked
+        from ._auto_submit import configured_meters, source_readings, resolve_source
+        old_configs = self._existing()
+        meter = configured_meters(self.hass, self.config_entry).get(self._meter_id)
+        old = old_configs.get(self._meter_id, {})
+        zones = sorted(meter._meter.zones) if meter is not None else old.get("zones", [])
+        if not zones:
+            return self.async_abort(reason="no_supported_meters")
+        errors = {}
+        if user_input is not None:
+            config = dict(user_input)
+            config["zones"] = zones
+            config["label"] = str(meter.name or meter.entity_id) if meter is not None else old.get("label", self._meter_id)
+            try:
+                config["time"] = time.fromisoformat(config["time"]).strftime("%H:%M:%S")
+                config["day"] = int(config["day"])
+                # Store registry UUIDs where available (survive entity renames).
+                registry = er.async_get(self.hass)
+                for key in ["source_" + z for z in zones] + ["health_source"]:
+                    if config.get(key):
+                        try:
+                            entity_id = resolve_source(self.hass, config[key])
+                        except SubmissionBlocked:
+                            if config.get("enabled"):
+                                raise
+                            # Turning off must work even if a source was removed.
+                            continue
+                        item = registry.async_get(entity_id)
+                        config[key] = item.id if item is not None else entity_id
+                if config.get("enabled"):
+                    if meter is None:
+                        raise SubmissionBlocked("meter_unavailable")
+                    source_readings(self.hass, config, zones)
+            except (ValueError, KeyError, TypeError):
+                errors["base"] = "invalid_sources"
+            else:
+                old_configs[self._meter_id] = config
+                return self.async_create_entry(
+                    title="", data={**self.config_entry.options, CONF_AUTO_SUBMIT: old_configs}
+                )
+
+        # Keep suggestions without requiring sources when disabling an entry.
+        values = {**old, **(user_input or {})}
+        schema = {
+            vol.Required("enabled", default=bool(values.get("enabled", False))): bool,
+            vol.Required("day", default=values.get("day", 27)): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=28)
+            ),
+            vol.Required("time", default=values.get("time", "12:00:00")): selector.TimeSelector(),
+        }
+        registry = er.async_get(self.hass)
+        energy_selector = selector.EntitySelector(
+            selector.EntitySelectorConfig(
+                filter=[{"domain": "sensor", "device_class": "energy"}]
+            )
+        )
+        for field in ["source_" + z for z in zones] + ["health_source"]:
+            selected = values.get(field)
+            item = registry.async_get(selected) if selected else None
+            selected = item.entity_id if item is not None else selected
+            kwargs = {"description": {"suggested_value": selected}} if selected else {}
+            schema[vol.Optional(field, **kwargs)] = energy_selector
+        return self.async_show_form(step_id="auto_config", data_schema=vol.Schema(schema), errors=errors)
 
 
 CONF_DISABLE_ACCOUNTS = "disable_" + CONF_ACCOUNTS
