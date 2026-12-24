@@ -23,7 +23,7 @@ from homeassistant.helpers.entity_platform import EntityPlatform
 from homeassistant.core import HomeAssistant
 
 from custom_components.lkcomu_interrao.const import DOMAIN
-from inter_rao_energosbyt.enums import ProviderType
+from inter_rao_energosbyt.enums import ProviderType, ResponseCodes
 from inter_rao_energosbyt.exceptions import EnergosbytException
 
 if TYPE_CHECKING:
@@ -164,6 +164,9 @@ async def with_auto_auth(
 ) -> _RT:
     try:
         return await async_getter(*args, **kwargs)
-    except EnergosbytException:
+    except EnergosbytException as exc:
+        if len(exc.args) < 3 or exc.args[1] != ResponseCodes.NOT_AUTHENTICATED:
+            raise
         await api.async_authenticate()
         return await async_getter(*args, **kwargs)
+

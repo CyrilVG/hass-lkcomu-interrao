@@ -673,3 +673,4 @@ class LkcomuInterRAOEntity(Entity, Generic[_TAccount]):
                     self.platform.async_register_entity_service(
                         service, schema, "async_service_" + service, features
                     )
+

@@ -4,7 +4,6 @@ import asyncio
 import logging
 from collections import OrderedDict
 from datetime import timedelta
-from functools import partial
 from typing import (
     Any,
     ClassVar,
@@ -46,7 +45,7 @@ from custom_components.lkcomu_interrao.const import (
     DOMAIN,
 )
 from inter_rao_energosbyt.const import DEFAULT_USER_AGENT
-from inter_rao_energosbyt.exceptions import EnergosbytException
+from inter_rao_energosbyt.exceptions import EnergosbytException, TfaRequired
 from inter_rao_energosbyt.interfaces import (
     AbstractAccountWithMeters,
     AbstractMeter,
@@ -76,7 +75,6 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Inter RAO config entries."""
 
     VERSION = 1
-    CONNECTION_CLASS = config_entries.CONN_CLASS_CLOUD_POLL
 
     CACHED_API_TYPE_NAMES: ClassVar[Optional[Dict[str, Any]]] = {}
 
@@ -86,6 +84,8 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         self._current_config: Optional[ConfigType] = None
         self._devices_info = None
         self._accounts: Optional[Mapping[int, "Account"]] = None
+        self._pending_api = None
+        self._pending_config = None
 
         self.schema_user = None
 
@@ -115,22 +115,7 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> Dict[str, Any]:
         """Handle a flow start."""
         if self.schema_user is None:
-            try:
-                # noinspection PyUnresolvedReferences
-                from fake_useragent import UserAgent, FakeUserAgentError
-
-            except ImportError:
-                default_user_agent = DEFAULT_USER_AGENT
-
-            else:
-                try:
-                    loop = asyncio.get_event_loop()
-                    ua = await loop.run_in_executor(
-                        None, partial(UserAgent, fallback=DEFAULT_USER_AGENT)
-                    )
-                    default_user_agent = ua["google chrome"]
-                except FakeUserAgentError:
-                    default_user_agent = DEFAULT_USER_AGENT
+            default_user_agent = DEFAULT_USER_AGENT
 
             schema_user = OrderedDict()
             schema_user[vol.Required(CONF_TYPE, default=API_TYPE_DEFAULT)] = vol.In(
@@ -144,6 +129,11 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self.async_show_form(step_id="user", data_schema=self.schema_user)
 
+        if self._pending_api is not None:
+            await self._pending_api.async_close()
+            self._pending_api = None
+            self._pending_config = None
+
         username = user_input[CONF_USERNAME]
         type_ = user_input[CONF_TYPE]
 
@@ -156,35 +146,109 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
             _LOGGER.error("Could not find API type: %s", type_)
             return self.async_abort(reason="api_load_error")
 
-        async with api_cls(
+        api = api_cls(
             username=username,
             password=user_input[CONF_PASSWORD],
-            user_agent=user_input[CONF_USER_AGENT],
-        ) as api:
-            try:
-                await api.async_authenticate()
+            user_agent=user_input.get(CONF_USER_AGENT, DEFAULT_USER_AGENT),
+            tfa_device_token=user_input.get("tfa_device_token"),
+        )
 
-            except EnergosbytException as e:
-                _LOGGER.error(f"Authentication error: {repr(e)}")
+        try:
+            await api.async_authenticate()
+
+        except TfaRequired as e:
+            try:
+                await api.async_send_tfa(e.response, kd_tfa=2)
+            except EnergosbytException:
+                await api.async_close()
+                _LOGGER.error("SMS request failed")
+
                 return self.async_show_form(
                     step_id="user",
                     data_schema=self.schema_user,
                     errors={"base": "authentication_error"},
                 )
 
-            try:
-                self._accounts = await api.async_update_accounts()
+            self._pending_api = api
+            self._pending_config = dict(user_input)
 
-            except EnergosbytException as e:
-                _LOGGER.error(f"Request error: {repr(e)}")
-                return self.async_show_form(
-                    step_id="user",
-                    data_schema=self.schema_user,
-                    errors={"base": "update_accounts_error"},
-                )
+            _LOGGER.info("SMS confirmation required")
 
-        self._current_config = user_input
+            return self.async_show_form(
+                step_id="tfa",
+                data_schema=vol.Schema(
+                    {
+                        vol.Required("nn_tfa_code"): vol.All(str, vol.Match(r"^[0-9]{4}$")),
+                    }
+                ),
+            )
 
+        except EnergosbytException as e:
+            await api.async_close()
+            _LOGGER.error("Authentication error (%s)", type(e).__name__)
+
+            return self.async_show_form(
+                step_id="user",
+                data_schema=self.schema_user,
+                errors={"base": "authentication_error"},
+            )
+
+        try:
+            self._accounts = await api.async_update_accounts()
+        except EnergosbytException as e:
+            await api.async_close()
+            _LOGGER.error("Account request error (%s)", type(e).__name__)
+
+            return self.async_show_form(
+                step_id="user",
+                data_schema=self.schema_user,
+                errors={"base": "update_accounts_error"},
+            )
+
+        await api.async_close()
+
+        self._current_config = dict(user_input)
+        return await self.async_step_select()
+
+    async def async_step_tfa(self, user_input=None):
+        """Complete the actual SMS challenge (no bypass)."""
+        schema = vol.Schema({
+            vol.Required("nn_tfa_code"): vol.All(str, vol.Match(r"^[0-9]{4}$")),
+        })
+        api = self._pending_api
+        current_config = self._pending_config
+        if api is None or current_config is None:
+            return await self.async_step_user()
+        if user_input is None:
+            return self.async_show_form(step_id="tfa", data_schema=schema)
+        try:
+            await api.async_authenticate(
+                nn_tfa_code=user_input["nn_tfa_code"],
+                kd_tfa=2, reset_session=False,
+            )
+        except EnergosbytException:
+            # Do not close the pending session on an incorrect/expired code.
+            _LOGGER.warning("SMS verification failed")
+            return self.async_show_form(
+                step_id="tfa", data_schema=schema,
+                errors={"base": "authentication_error"},
+            )
+        try:
+            self._accounts = await api.async_update_accounts()
+            if api.tfa_device_token:
+                current_config["tfa_device_token"] = api.tfa_device_token
+        except EnergosbytException:
+            _LOGGER.warning("Could not retrieve accounts after SMS verification")
+            return self.async_show_form(
+                step_id="user", data_schema=self.schema_user,
+                errors={"base": "update_accounts_error"},
+            )
+        finally:
+            await api.async_close()
+            self._pending_api = None
+            self._pending_config = None
+
+        self._current_config = current_config
         return await self.async_step_select()
 
     async def async_step_select(
@@ -193,7 +257,6 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
         accounts, current_config = self._accounts, self._current_config
         if user_input is None:
             if accounts is None or current_config is None:
-                print("CONFIGS ARE NONE", accounts, current_config)
                 return await self.async_step_user()
 
             return self.async_show_form(
@@ -213,7 +276,7 @@ class LkcomuInterRAOConfigFlow(ConfigFlow, domain=DOMAIN):
                 ),
             )
 
-        if user_input[CONF_ACCOUNTS]:
+        if user_input.get(CONF_ACCOUNTS):
             current_config[CONF_DEFAULT] = False
             current_config[CONF_ACCOUNTS] = dict.fromkeys(
                 user_input[CONF_ACCOUNTS], True
@@ -549,3 +612,4 @@ class InterRAOOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="init", data_schema=vol.Schema(schema_dict), errors=errors or None
         )
+

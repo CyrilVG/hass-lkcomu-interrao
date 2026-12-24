@@ -135,3 +135,4 @@ FORMAT_VAR_PROVIDER_CODE: Final = "provider_code"
 FORMAT_VAR_PROVIDER_NAME: Final = "provider_name"
 FORMAT_VAR_TYPE_EN: Final = "type_en"
 FORMAT_VAR_TYPE_RU: Final = "type_ru"
+

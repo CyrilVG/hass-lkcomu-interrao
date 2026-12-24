@@ -53,3 +53,4 @@ def invoice_to_attrs(invoice: AbstractInvoice):
         attributes[ATTR_DETAILS] = list(map(attr.asdict, invoice.details))
 
     return attributes
+

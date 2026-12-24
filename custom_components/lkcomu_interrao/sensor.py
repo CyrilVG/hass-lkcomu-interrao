@@ -721,7 +721,7 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
         for zone_id, zone_def in met.zones.items():
             iterator = [
                 ("name", zone_def.name),
-                ("last_indication", zone_def.last_indication or 0.0),
+                ("last_indication", zone_def.last_indication),
                 ("today_indication", zone_def.today_indication),
             ]
 
@@ -730,7 +730,7 @@ class LkcomuMeter(LkcomuInterRAOEntity[AbstractAccountWithMeters]):
                 if submitted_indication is None and last_indications_date is not None:
                     # noinspection PyUnboundLocalVariable
                     if start_date <= last_indications_date <= end_date:
-                        submitted_indication = zone_def.last_indication or 0.0
+                        submitted_indication = zone_def.last_indication
                 iterator.append(("period_indication", submitted_indication))
 
             for attribute, value in iterator:
@@ -1053,3 +1053,4 @@ async_setup_entry = make_common_async_setup_entry(
     LkcomuLastInvoice,
     LkcomuMeter,
 )
+

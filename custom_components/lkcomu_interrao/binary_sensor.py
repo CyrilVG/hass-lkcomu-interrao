@@ -163,3 +163,4 @@ class LkcomuInterRAOLastPayment(
 
 
 async_setup_entry = make_common_async_setup_entry(LkcomuInterRAOLastPayment)
+
